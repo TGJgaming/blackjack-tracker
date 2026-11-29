@@ -1636,11 +1636,14 @@
       for (const tpl of loadingTpls) {
         const tGray = tpl && tpl.gray;
         if (!tGray || tGray.w < 8 || tGray.h < 4) continue;
-        for (const sc of [0.24, 0.28, 0.32, 0.36, 0.42, 0.48, 0.56, 0.66]) {
+        // Full-logo + loading-bar templates (h >= 80) have large distinctive area and tolerate
+        // animated progress bar fill (0%..100%) cleanly at >= 0.62 NCC; compact wordmarks stay at 0.72.
+        const minLogoConf = tGray.h >= 80 ? 0.62 : 0.72;
+        for (const sc of [0.24, 0.28, 0.32, 0.36, 0.42, 0.48, 0.56, 0.66, 0.78]) {
           const entry = getScaledTplGray(tpl, sc, false);
           if (!entry || entry.sw > nw || entry.sh > nh) continue;
           const m = matchPreparedTemplate(bandPrep, entry.scaled, entry.tZero, entry.tNorm);
-          if (Number.isFinite(m.maxVal) && m.maxVal >= 0.72) return true;
+          if (Number.isFinite(m.maxVal) && m.maxVal >= minLogoConf) return true;
         }
       }
     }
@@ -3412,14 +3415,46 @@
       this._lastDiscardSig = null;
     }
 
+    _getDefaultBankItems(bank) {
+      const defPack = PRELOADED_PACK || (typeof globalThis.DEFAULT_COMPANION_PACK === "object" ? globalThis.DEFAULT_COMPANION_PACK : null);
+      return (defPack && defPack.templates && Array.isArray(defPack.templates[bank])) ? defPack.templates[bank] : [];
+    }
+
+    _bankMatchesDefault(bank, items) {
+      const defItems = this._getDefaultBankItems(bank);
+      if (!defItems.length || !Array.isArray(items) || items.length !== defItems.length) return false;
+      for (let i = 0; i < defItems.length; i++) {
+        const a = items[i], b = defItems[i];
+        if (!a || !b || a.name !== b.name) return false;
+        const aw = a.w || (a.bgr ? a.bgr.w : 0);
+        const ah = a.h || (a.bgr ? a.bgr.h : 0);
+        if (aw !== b.w || ah !== b.h) return false;
+      }
+      return true;
+    }
+
     loadPack(pack) {
       this.banks = { hud: [], felt: [], banner: [], suit: [], ui: [] };
       this._lazyRawBanks = { felt: [], ui: [] };
+      this._dirtyBanks = new Set();
       _clearTplFftLRU();
       this.invalidateCaches();
       if (!pack || !pack.templates) return;
+      const resolveBankItems = (bank) => {
+        const raw = pack.templates[bank];
+        if (raw && !Array.isArray(raw) && raw._inheritDefault) {
+          return this._getDefaultBankItems(bank);
+        }
+        if (Array.isArray(raw)) {
+          if (!this._bankMatchesDefault(bank, raw)) {
+            this._dirtyBanks.add(bank);
+          }
+          return raw;
+        }
+        return [];
+      };
       for (const bank of ["hud", "banner", "suit"]) {
-        const items = pack.templates[bank] || [];
+        const items = resolveBankItems(bank);
         for (const item of items) {
           if (item.bgrB64 && item.w && item.h) {
             const bgr = { w: item.w, h: item.h, c: 3, data: b64ToUint8(item.bgrB64) };
@@ -3432,7 +3467,7 @@
         }
       }
       for (const bank of ["felt", "ui"]) {
-        const items = pack.templates[bank] || [];
+        const items = resolveBankItems(bank);
         this._lazyRawBanks[bank] = items.filter((item) => item && ((item.bgrB64 && item.w && item.h) || (item.bgr && item.bgr.data)));
       }
     }
@@ -3490,6 +3525,8 @@
       const entry = createTemplateEntry(bankName, filename, outImg, "");
       if (!entry) throw new Error("Selected crop has insufficient contrast");
       this.banks[bankName].push(entry);
+      if (!this._dirtyBanks) this._dirtyBanks = new Set();
+      this._dirtyBanks.add(bankName);
       this.invalidateCaches();
       return { filename, w: outImg.w, h: outImg.h, entry };
     }
@@ -3501,6 +3538,8 @@
       const kept = list.filter((t) => t.rank !== tok);
       const removed = list.length - kept.length;
       this.banks[bankName] = kept;
+      if (!this._dirtyBanks) this._dirtyBanks = new Set();
+      this._dirtyBanks.add(bankName);
       _clearTplFftLRU();
       this.invalidateCaches();
       return removed;
@@ -3511,30 +3550,42 @@
       const list = this.banks[bankName] || [];
       const removed = list.length;
       this.banks[bankName] = [];
+      if (!this._dirtyBanks) this._dirtyBanks = new Set();
+      this._dirtyBanks.add(bankName);
       _clearTplFftLRU();
       this.invalidateCaches();
       return removed;
     }
 
-    exportPack() {
+    exportPack({ compact = false } = {}) {
       const templates = {};
       for (const bank of ["hud", "felt", "banner", "suit", "ui"]) {
-        const decoded = (this.banks[bank] || []).map((t) => ({
-          name: t.name,
-          rank: t.rank,
-          w: t.bgr.w,
-          h: t.bgr.h,
-          bgrB64: uint8ToB64(t.bgr.data),
-          dataB64: t.dataB64 || "",
-        }));
-        const lazy = ((this._lazyRawBanks && this._lazyRawBanks[bank]) || []).map((item) => ({
-          name: item.name,
-          rank: item.rank || String(item.name || "").replace(/\.png$/i, "").toUpperCase().split("_")[0],
-          w: item.w || (item.bgr ? item.bgr.w : 0),
-          h: item.h || (item.bgr ? item.bgr.h : 0),
-          bgrB64: item.bgrB64 || (item.bgr && item.bgr.data ? uint8ToB64(item.bgr.data) : ""),
-          dataB64: item.dataB64 || "",
-        }));
+        if (compact && (!this._dirtyBanks || !this._dirtyBanks.has(bank)) && this._getDefaultBankItems(bank).length > 0) {
+          templates[bank] = { _inheritDefault: true };
+          continue;
+        }
+        const decoded = (this.banks[bank] || []).map((t) => {
+          const obj = {
+            name: t.name,
+            rank: t.rank,
+            w: t.bgr.w,
+            h: t.bgr.h,
+            bgrB64: uint8ToB64(t.bgr.data),
+          };
+          if (!compact) obj.dataB64 = t.dataB64 || "";
+          return obj;
+        });
+        const lazy = ((this._lazyRawBanks && this._lazyRawBanks[bank]) || []).map((item) => {
+          const obj = {
+            name: item.name,
+            rank: item.rank || String(item.name || "").replace(/\.png$/i, "").toUpperCase().split("_")[0],
+            w: item.w || (item.bgr ? item.bgr.w : 0),
+            h: item.h || (item.bgr ? item.bgr.h : 0),
+            bgrB64: item.bgrB64 || (item.bgr && item.bgr.data ? uint8ToB64(item.bgr.data) : ""),
+          };
+          if (!compact) obj.dataB64 = item.dataB64 || "";
+          return obj;
+        });
         templates[bank] = [...decoded, ...lazy];
       }
       return {
@@ -6581,8 +6632,17 @@
 
     _loadSavedPack() {
       try {
-        if (typeof localStorage === "undefined") return null;
-        return this._parsePack(localStorage.getItem(STORAGE_PACK_KEY));
+        if (typeof localStorage !== "undefined") {
+          const raw = localStorage.getItem(STORAGE_PACK_KEY);
+          if (raw) {
+            const parsed = this._parsePack(raw);
+            if (parsed) return parsed;
+          }
+        }
+        if (typeof globalThis !== "undefined" && typeof globalThis.__bjIdbSavedPack === "string" && globalThis.__bjIdbSavedPack) {
+          return this._parsePack(globalThis.__bjIdbSavedPack);
+        }
+        return null;
       } catch (e) {
         return null;
       }
@@ -6590,11 +6650,15 @@
 
     persistPack() {
       try {
-        const pack = this.detector.exportPack();
+        const pack = this.detector.exportPack({ compact: true });
         const raw = JSON.stringify(pack);
         if (this.onSavePack) {
           this.onSavePack(raw);
           return;
+        }
+        if (typeof globalThis !== "undefined" && globalThis.__bjTrackerIDB && typeof globalThis.__bjTrackerIDB.set === "function") {
+          globalThis.__bjIdbSavedPack = raw;
+          globalThis.__bjTrackerIDB.set(STORAGE_PACK_KEY, raw);
         }
         if (typeof localStorage === "undefined") return;
         localStorage.setItem(STORAGE_PACK_KEY, raw);
@@ -6679,8 +6743,11 @@
       const inKaReload = Boolean(this.keepalive && ["REFRESHING", "RECOVERING"].includes(this.keepalive.state));
       const inKaGrace = Boolean(this.keepalive && typeof this.keepalive.inGrace === "function" && this.keepalive.inGrace(now));
       const inActiveRound = ["DEALING", "PLAYER_TURN", "DEALER_TURN"].includes(this.sm.state);
+      const earlyDealing = this.sm.state === "DEALING" && (this.sm._emittedP + this.sm._emittedD) <= 1;
+      const wasLoading = Boolean(this._lastLoadingScreen);
+      const wasLoadingRecently = wasLoading || (this._lastLoadingScreenTs != null && (now - this._lastLoadingScreenTs) < 1.2);
       const lastLoadTplTs = this._lastLoadingTplScanTs ?? -999.0;
-      const allowLoadingTpl = inKaReload || (!inActiveRound && (now - lastLoadTplTs) >= 0.45);
+      const allowLoadingTpl = inKaReload || wasLoadingRecently || ((!inActiveRound || earlyDealing) && (now - lastLoadTplTs) >= 0.25);
       let loadingTpls = null;
       if (allowLoadingTpl) {
         this._lastLoadingTplScanTs = now;
@@ -6690,26 +6757,38 @@
         loadingTpls = (this.detector && this.detector.banks && Array.isArray(this.detector.banks.ui))
           ? this.detector.banks.ui.filter((t) => t && (t.rank === "LOADING" || (t.name && t.name.startsWith("LOADING_ALLBETS"))))
           : [];
-        if (!loadingTpls.length) {
-          if (!this._fallbackLoadingTpls) {
-            const defPack = PRELOADED_PACK || (typeof globalThis.DEFAULT_COMPANION_PACK === "object" ? globalThis.DEFAULT_COMPANION_PACK : null);
-            const rawUi = (defPack && defPack.templates && Array.isArray(defPack.templates.ui)) ? defPack.templates.ui : [];
-            this._fallbackLoadingTpls = [];
-            for (const item of rawUi) {
-              if (!item || !item.name || !item.name.startsWith("LOADING_ALLBETS")) continue;
-              const bgr = item.bgrB64 && item.w && item.h
-                ? { w: item.w, h: item.h, c: 3, data: b64ToUint8(item.bgrB64) }
-                : (item.bgr && item.bgr.data ? item.bgr : null);
-              if (!bgr) continue;
-              const entry = createTemplateEntry("ui", item.name, bgr, item.dataB64 || "");
-              if (entry) this._fallbackLoadingTpls.push(entry);
-            }
+        // Always ensure bundled LOADING_ALLBETS* templates (including full logo + loading bar) are available
+        // even if the user had an older saved pack in storage.
+        if (!this._fallbackLoadingTpls) {
+          const defPack = PRELOADED_PACK || (typeof globalThis.DEFAULT_COMPANION_PACK === "object" ? globalThis.DEFAULT_COMPANION_PACK : null);
+          const rawUi = (defPack && defPack.templates && Array.isArray(defPack.templates.ui)) ? defPack.templates.ui : [];
+          this._fallbackLoadingTpls = [];
+          for (const item of rawUi) {
+            if (!item || !item.name || !item.name.startsWith("LOADING_ALLBETS")) continue;
+            const bgr = item.bgrB64 && item.w && item.h
+              ? { w: item.w, h: item.h, c: 3, data: b64ToUint8(item.bgrB64) }
+              : (item.bgr && item.bgr.data ? item.bgr : null);
+            if (!bgr) continue;
+            const entry = createTemplateEntry("ui", item.name, bgr, item.dataB64 || "");
+            if (entry) this._fallbackLoadingTpls.push(entry);
           }
-          loadingTpls = this._fallbackLoadingTpls;
+        }
+        if (this._fallbackLoadingTpls && this._fallbackLoadingTpls.length) {
+          const seenNames = new Set(loadingTpls.map((t) => t.name));
+          for (const ft of this._fallbackLoadingTpls) {
+            if (!seenNames.has(ft.name)) loadingTpls.push(ft);
+          }
         }
       }
       const isLoading = detectLoadingScreen(anchorImg, loadingTpls, allowLoadingTpl);
       this._lastLoadingScreen = isLoading;
+      if (isLoading) {
+        this._lastLoadingScreenTs = now;
+        // If a 1-frame fade-in leaked a phantom card/split right before the loading logo appeared, clear it.
+        if (!wasLoading && earlyDealing) {
+          this.sm.resyncRound(false);
+        }
+      }
 
       const prevSmState = this.sm.state;
       const prevKaState = this.keepalive.state;
@@ -7438,8 +7517,16 @@
 
         if (msg.type === "worker_save_pack") {
           try {
-            if (typeof localStorage !== "undefined" && typeof msg.packJson === "string") {
-              localStorage.setItem(STORAGE_PACK_KEY, msg.packJson);
+            if (typeof msg.packJson === "string") {
+              if (typeof globalThis !== "undefined") {
+                globalThis.__bjIdbSavedPack = msg.packJson;
+                if (globalThis.__bjTrackerIDB && typeof globalThis.__bjTrackerIDB.set === "function") {
+                  globalThis.__bjTrackerIDB.set(STORAGE_PACK_KEY, msg.packJson);
+                }
+              }
+              if (typeof localStorage !== "undefined") {
+                localStorage.setItem(STORAGE_PACK_KEY, msg.packJson);
+              }
             }
           } catch (_) {}
           return;
@@ -7501,6 +7588,9 @@
       try {
         if (typeof localStorage !== "undefined") {
           savedPack = localStorage.getItem(STORAGE_PACK_KEY) || "";
+        }
+        if (!savedPack && typeof globalThis !== "undefined" && typeof globalThis.__bjIdbSavedPack === "string") {
+          savedPack = globalThis.__bjIdbSavedPack;
         }
       } catch (_) {}
 

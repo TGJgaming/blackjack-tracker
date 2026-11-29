@@ -469,27 +469,125 @@ const DEFAULTS = {
 };
 
 const KEY = 'bjPlaytechTracker.v1';
+const IPAD_PACK_KEY = 'bjPlaytechTracker.ipadCompanionPack.v1';
+const DRAFT_KEY = KEY + '.draft';
+
+const TrackerIDB = (() => {
+  const DB_NAME = 'bjPlaytechTrackerDB';
+  const STORE = 'kv';
+  let dbPromise = null;
+  function open(){
+    if(dbPromise) return dbPromise;
+    if(typeof indexedDB === 'undefined') return Promise.resolve(null);
+    dbPromise = new Promise((resolve) => {
+      try{
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if(!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      }catch(e){ resolve(null); }
+    });
+    return dbPromise;
+  }
+  async function get(k){
+    const db = await open(); if(!db) return null;
+    return new Promise((resolve) => {
+      try{
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(k);
+        req.onsuccess = () => resolve(req.result !== undefined ? req.result : null);
+        req.onerror = () => resolve(null);
+      }catch(e){ resolve(null); }
+    });
+  }
+  async function set(k, v){
+    const db = await open(); if(!db) return false;
+    return new Promise((resolve) => {
+      try{
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(v, k);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      }catch(e){ resolve(false); }
+    });
+  }
+  async function del(k){
+    const db = await open(); if(!db) return false;
+    return new Promise((resolve) => {
+      try{
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).delete(k);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      }catch(e){ resolve(false); }
+    });
+  }
+  return { get, set, del };
+})();
+window.__bjTrackerIDB = TrackerIDB;
+
+function normalizeLoadedState(d){
+  if(d && d.sessions){
+    const mergedTriggers = Object.assign({}, DEFAULTS.alertTriggers, (d.settings && d.settings.alertTriggers) || {});
+    const mergedSide = Object.assign({}, DEFAULTS.defaultSideStakes, (d.settings && d.settings.defaultSideStakes) || {});
+    d.settings = Object.assign({}, DEFAULTS, d.settings, { alertTriggers: mergedTriggers, defaultSideStakes: mergedSide });
+    if(!Array.isArray(d.pinnedMods)) d.pinnedMods = [...DEFAULT_PINNED];
+    d.schemaVer = 2;
+    d.sessions.forEach(s => { if(!Array.isArray(s.rounds)) s.rounds = []; });
+    return d;
+  }
+  return {schemaVer: 2, settings: JSON.parse(JSON.stringify(DEFAULTS)), pinnedMods: [...DEFAULT_PINNED], sessions: [], activeId: null};
+}
+
 let S = load();
 
 function load(){
   try{
-    const d = JSON.parse(localStorage.getItem(KEY));
-    if(d && d.sessions){
-      const mergedTriggers = Object.assign({}, DEFAULTS.alertTriggers, (d.settings && d.settings.alertTriggers) || {});
-      const mergedSide = Object.assign({}, DEFAULTS.defaultSideStakes, (d.settings && d.settings.defaultSideStakes) || {});
-      d.settings = Object.assign({}, DEFAULTS, d.settings, { alertTriggers: mergedTriggers, defaultSideStakes: mergedSide });
-      if(!Array.isArray(d.pinnedMods)) d.pinnedMods = [...DEFAULT_PINNED];
-      d.schemaVer = 2;
-      d.sessions.forEach(s => { if(!Array.isArray(s.rounds)) s.rounds = []; });
-      return d;
+    const raw = localStorage.getItem(KEY);
+    if(raw){
+      const d = JSON.parse(raw);
+      if(d && d.sessions) return normalizeLoadedState(d);
     }
   }catch(e){}
-  return {schemaVer: 2, settings: JSON.parse(JSON.stringify(DEFAULTS)), pinnedMods: [...DEFAULT_PINNED], sessions: [], activeId: null};
+  return normalizeLoadedState(null);
 }
 let _saveErr = false;
+let _saveSeq = 0;
 function save(){
-  try{ localStorage.setItem(KEY, JSON.stringify(S)); _saveErr = false; }
-  catch(e){ _saveErr = true; console.warn('Save failed', e); }
+  _saveSeq++;
+  const seq = _saveSeq;
+  const raw = JSON.stringify(S);
+  let lsOk = false;
+  try{
+    localStorage.setItem(KEY, raw);
+    lsOk = true;
+    _saveErr = false;
+  }catch(e){
+    // Free space by offloading the large companion template pack to IndexedDB and retrying once
+    try{
+      const packRaw = localStorage.getItem(IPAD_PACK_KEY);
+      if(packRaw){
+        window.__bjIdbSavedPack = packRaw;
+        TrackerIDB.set(IPAD_PACK_KEY, packRaw).then((ok) => {
+          if(ok){
+            try{ localStorage.removeItem(IPAD_PACK_KEY); }catch(_){}
+            try{ localStorage.setItem(KEY, raw); }catch(_){}
+          }
+        });
+      }
+    }catch(_){}
+  }
+  TrackerIDB.set(KEY, raw).then((idbOk) => {
+    if(seq !== _saveSeq) return;
+    const prevErr = _saveErr;
+    _saveErr = !(lsOk || idbOk);
+    if(_saveErr) console.warn('Save failed in both localStorage and IndexedDB');
+    if(prevErr !== _saveErr && typeof render === 'function') render();
+  });
 }
 function escapeHtml(s){
   return String(s === null || s === undefined ? '' : s)
@@ -499,7 +597,6 @@ function escapeHtml(s){
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
-const DRAFT_KEY = KEY + '.draft';
 let _persistDraftTimer = null;
 function _flushPersistDraft(){
   if(_persistDraftTimer){
@@ -509,14 +606,16 @@ function _flushPersistDraft(){
   try{
     const s = active(); if(!s || !draft) return;
     const d = draft;
-    localStorage.setItem(DRAFT_KEY, JSON.stringify({
+    const raw = JSON.stringify({
       sid: s.id, n: s.rounds.length, hands: d.hands, activeHand: d.activeHand,
       dCards: d.dCards, dMeta: d.dMeta, bCards: d.bCards, bMeta: d.bMeta,
       feltSightings: Array.isArray(d.feltSightings) ? d.feltSightings : [],
       targetBox: d.targetBox, trackCommunityFelt: !!d.trackCommunityFelt, autoFlow: d.autoFlow,
       playMode: d.playMode, manualBetOverride: !!d.manualBetOverride, watchLocked: !!d.watchLocked, stake: d.stake,
       tookIns: d.tookIns, insWon: d.insWon, sideStakes: d.sideStakes, sideBetPnl: d.sideBetPnl, log: d.log
-    }));
+    });
+    try{ localStorage.setItem(DRAFT_KEY, raw); }catch(_){}
+    TrackerIDB.set(DRAFT_KEY, raw);
   }catch(e){}
 }
 function persistDraft(immediate = false){
@@ -529,9 +628,9 @@ function persistDraft(immediate = false){
 }
 window.addEventListener('pagehide', _flushPersistDraft);
 window.addEventListener('beforeunload', _flushPersistDraft);
-function restoreDraft(){
+function restoreDraft(rawOverride = null){
   try{
-    const s = active(); const raw = localStorage.getItem(DRAFT_KEY);
+    const s = active(); const raw = rawOverride || localStorage.getItem(DRAFT_KEY);
     if(!s || !raw) return false;
     const x = JSON.parse(raw);
     if(x.sid !== s.id || x.n !== s.rounds.length || !Array.isArray(x.hands) || !x.hands.length) return false;
@@ -4368,7 +4467,8 @@ function renderSettings(){
   };
   document.getElementById('resetAllBtn').onclick = () => {
     if(!confirm('Delete ALL shoes, rounds and settings? Export a backup first if unsure. This cannot be undone.')) return;
-    localStorage.removeItem(KEY); localStorage.removeItem(DRAFT_KEY);
+    try{ localStorage.removeItem(KEY); localStorage.removeItem(DRAFT_KEY); }catch(_){}
+    TrackerIDB.del(KEY); TrackerIDB.del(DRAFT_KEY);
     S = load();
     draft = freshDraft();
     startNewSession();
@@ -4383,8 +4483,9 @@ function renderSettings(){
       const d = JSON.parse(await f.text());
       if(!d || !Array.isArray(d.sessions)) throw new Error('bad backup');
       if(!confirm(`Replace current data with this backup (${d.sessions.length} shoes)?`)) return;
-      localStorage.setItem(KEY, JSON.stringify(d));
-      S = load(); draft = freshDraft();
+      S = normalizeLoadedState(d);
+      save();
+      draft = freshDraft();
       if(!active()) startNewSession(); else { applyUiZoom(); render(); }
     }catch(err){ alert('That file is not a valid tracker backup.'); }
   };
@@ -5808,7 +5909,36 @@ if(typeof ResizeObserver !== 'undefined'){
   const _hdrEl = document.querySelector('header');
   if(_hdrEl) new ResizeObserver(syncStickyHeaderHeight).observe(_hdrEl);
 }
-connectCompanion(true);
+(async function bootstrapIDBAndCompanion(){
+  try{
+    const startSeq = _saveSeq;
+    const [idbStateRaw, idbDraftRaw, idbPackRaw] = await Promise.all([
+      TrackerIDB.get(KEY),
+      TrackerIDB.get(DRAFT_KEY),
+      TrackerIDB.get(IPAD_PACK_KEY)
+    ]);
+    if(typeof idbPackRaw === 'string' && idbPackRaw.length > 0){
+      window.__bjIdbSavedPack = idbPackRaw;
+    }
+    if(typeof idbStateRaw === 'string' && idbStateRaw.length > 0 && _saveSeq === startSeq){
+      const idbD = JSON.parse(idbStateRaw);
+      if(idbD && Array.isArray(idbD.sessions)){
+        const curRounds = (S.sessions || []).reduce((a, x) => a + ((x.rounds && x.rounds.length) || 0), 0);
+        const idbRounds = idbD.sessions.reduce((a, x) => a + ((x.rounds && x.rounds.length) || 0), 0);
+        if(idbRounds > curRounds || (idbD.sessions.length > (S.sessions || []).length)){
+          S = normalizeLoadedState(idbD);
+          if(!active()) startNewSession();
+          else {
+            restoreDraft(typeof idbDraftRaw === 'string' ? idbDraftRaw : null);
+            applyUiZoom();
+            render();
+          }
+        }
+      }
+    }
+  }catch(_){}
+  connectCompanion(true);
+})();
 </script>
 </body>
 </html>

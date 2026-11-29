@@ -2288,7 +2288,7 @@ console.log("29. Testing strict dealer completeness & PLACE_BETS 0s/+3s rechecks
   const det37 = new Engine.PlaytechDetector(cfg, pack);
   det37._ensureBankDecoded("ui");
   const loadingTpls37 = (det37.banks.ui || []).filter((t) => t && (t.rank === "LOADING" || (t.name && t.name.startsWith("LOADING_ALLBETS"))));
-  assert.strictEqual(loadingTpls37.length, 1, "LOADING_ALLBETS_1.png must be loaded in detector.banks.ui");
+  assert(loadingTpls37.length >= 2, "LOADING_ALLBETS_1.png and LOADING_ALLBETS_2.png must be loaded in detector.banks.ui");
   const nonBlue37 = Engine.createImage(325, 556, 3, 45);
   pasteImage(nonBlue37, loadingTpls37[0].bgr, 98, 206);
   assert.strictEqual(Engine.detectLoadingScreen(nonBlue37, loadingTpls37), true, "Must detect LOADING_ALLBETS_1.png template even on non-blue background");
@@ -2717,7 +2717,65 @@ console.log("44. Testing dealer fade-in cluster extension, blurred-suit crisp ta
   console.log("   Test 44 PASSED");
 }
 
-console.log("\nALL 44 ENGINE TESTS PASSED SUCCESSFULLY!");
+// ---------------------------------------------------------------------------
+// 45. Full ALL BETS BLACKJACK + loading bar template, zero-gap hold & compact/IDB pack persistence
+// ---------------------------------------------------------------------------
+console.log("45. Testing LOADING_ALLBETS_2 full logo + loading bar, zero-gap hold & compact/IDB pack persistence...");
+{
+  const rt45 = new Engine.IpadCompanionRuntime({ initialPack: DEFAULT_COMPANION_PACK, isNativeHost: false });
+  rt45.detector._ensureBankDecoded("ui");
+  const fullLogoTpl = (rt45.detector.banks.ui || []).find((t) => t.name === "LOADING_ALLBETS_2.png");
+  assert(fullLogoTpl && fullLogoTpl.gray.h >= 80, "LOADING_ALLBETS_2.png full logo + loading bar template must be bundled");
+
+  // Build a non-blue (Soho burgundy) 360x620 Split-View frame with the full logo + loading bar stamped in center
+  // (blue-wash heuristic will return false, proving template + zero-gap hold blocks false 4s across all frames!)
+  const splash = Engine.createImage(360, 620, 3, 0);
+  fillRect(splash, 0, 0, 360, 620, 28, 24, 72);
+  const dstW = 161, dstH = 124;
+  const ox = Math.floor((360 - dstW) / 2);
+  const oy = Math.floor(620 * 0.34);
+  for (let y = 0; y < dstH; y++) {
+    for (let x = 0; x < dstW; x++) {
+      const so = (y * fullLogoTpl.bgr.w + x) * 3;
+      const doff = ((oy + y) * 360 + (ox + x)) * 3;
+      splash.data[doff] = fullLogoTpl.bgr.data[so];
+      splash.data[doff + 1] = fullLogoTpl.bgr.data[so + 1];
+      splash.data[doff + 2] = fullLogoTpl.bgr.data[so + 2];
+    }
+  }
+  assert.strictEqual(Engine.detectLoadingScreen(splash, null, false), false, "Soho non-blue splash must not rely on blue-wash heuristic");
+  assert.strictEqual(Engine.detectLoadingScreen(splash, [fullLogoTpl], true), true, "LOADING_ALLBETS_2.png must detect full logo + loading bar on non-blue bg");
+
+  // Run 8 consecutive frames at 30 FPS (0.033s apart) -> must stay isLoading=true on EVERY frame (no 0.25s throttle gap!)
+  rt45.cfg.anchor_mode = "window";
+  for (let f = 0; f < 8; f++) {
+    const evts = rt45.ingestFrameBgr(splash, 20.0 + f * 0.033);
+    assert.strictEqual(rt45._lastLoadingScreen, true, `Frame ${f} must remain in loading state with zero throttle gap`);
+    assert.strictEqual(evts.filter((e) => e.type === "card" || e.type === "split").length, 0, "No false cards/splits during loading screen");
+  }
+
+  // Verify compact pack persistence is < 6 KB and round-trips all templates via _inheritDefault
+  const compactObj = rt45.detector.exportPack({ compact: true });
+  const compactJson = JSON.stringify(compactObj);
+  assert(compactJson.length < 6000, `Compact pack must be < 6KB when banks are untouched, got ${compactJson.length} bytes`);
+  assert.strictEqual(compactObj.templates.hud._inheritDefault, true, "Untouched hud bank must use _inheritDefault");
+
+  // Verify IndexedDB fallback hydration (__bjIdbSavedPack) when localStorage is empty
+  const prevLs = global.localStorage;
+  const prevIdb = global.__bjIdbSavedPack;
+  try {
+    global.localStorage = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
+    global.__bjIdbSavedPack = compactJson;
+    const rtHydrated = new Engine.IpadCompanionRuntime({ isNativeHost: false });
+    assert(rtHydrated.detector.banks.hud.length >= 20, "Hydrated compact pack must inherit all default HUD templates");
+  } finally {
+    global.localStorage = prevLs;
+    global.__bjIdbSavedPack = prevIdb;
+  }
+  console.log("   Test 45 PASSED");
+}
+
+console.log("\nALL 45 ENGINE TESTS PASSED SUCCESSFULLY!");
 })().catch((err) => {
   console.error(err);
   process.exit(1);
