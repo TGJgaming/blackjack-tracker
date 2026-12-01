@@ -2675,7 +2675,14 @@ function renderPlay(){
       ` : ''}
       ${limitAlert}${_saveErr ? '<div class="alert red" style="margin:0 0 10px">⚠️ Could not save to browser storage (full or blocked). Use Settings → Backup (JSON) now.</div>' : ''}
       <div class="grid g4">
-        <div class="stat"><div class="k">Shoe Net P&amp;L</div><div class="v ${pnl>0?'pos':pnl<0?'neg':''}">${fmtSign(pnl)}</div><div class="small mut">Bankroll: ${fmt(s.bankrollStart + pnl)}</div></div>
+        <div class="stat">
+          <div class="k">Shoe Net P&amp;L</div>
+          <div class="v ${pnl>0?'pos':pnl<0?'neg':''}">${fmtSign(pnl)}</div>
+          <div class="small mut" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:2px">
+            <button type="button" class="btn xs" id="editBankrollBtn" style="padding:1px 6px;font-size:11px" title="Update current live bankroll (adjusts active shoe &amp; default)">💰 ${fmt(bankNow)} ✎</button>
+            <button type="button" class="btn xs" id="editUnitBtn" style="padding:1px 6px;font-size:11px" title="Change what 1 Unit (base 1x bet) is defined as">1u = ${fmt(cfg().unit)} ✎</button>
+          </div>
+        </div>
         <div class="stat"><div class="k">Rounds Logged</div><div class="v">${s.rounds.length} <span class="small mut">/ ~${shoeLive.targetRoundsEst}</span></div><div class="small mut">💵 ${betRounds} Bet · 👁️ ${watchRounds} Watched</div></div>
         <div class="stat"><div class="k">Live True Count</div><div class="v ${shoeLive.tc>=1.5?'pos':shoeLive.tc<0?'neg':'warn'}">${shoeLive.tc>=0?'+':''}${shoeLive.tc.toFixed(2)}</div><div class="small mut">RC: ${shoeLive.rc>=0?'+':''}${shoeLive.rc} · P(+EV): ${Math.round(shoeLive.reachPlusProb*100)}%</div></div>
         <div class="stat"><div class="k">Live Player Edge</div><div class="v ${shoeLive.liveEdge>0?'pos':shoeLive.liveEdge<-0.004?'neg':'warn'}">${pctSign(shoeLive.liveEdge,2)}</div><div class="small mut">Hi-Lo: ${pctSign(shoeLive.hiloEdge,2)}</div></div>
@@ -3340,6 +3347,38 @@ function renderPlay(){
   const endCancelBtn = document.getElementById('endCancelBtn');
   if(endCancelBtn) endCancelBtn.onclick = () => { draft.confirmEndOpen = false; render(); };
 
+  const editBrBtn = document.getElementById('editBankrollBtn');
+  if(editBrBtn) editBrBtn.onclick = (e) => {
+    e.currentTarget.blur();
+    const curVal = Math.round(bankNow * 100) / 100;
+    const raw = prompt(`Set current live bankroll (${cfg().currency}):`, String(curVal));
+    if(raw === null) return;
+    const val = Number(String(raw).replace(/,/g, '').trim());
+    if(!Number.isFinite(val) || val < 0){
+      alert('Enter a valid non-negative bankroll amount.');
+      return;
+    }
+    s.bankrollStart = val - pnl;
+    cfg().bankroll = val;
+    draft.lastMsg = `💰 Bankroll updated to ${fmt(val)}.`;
+    save(); render();
+  };
+  const editUnitBtn = document.getElementById('editUnitBtn');
+  if(editUnitBtn) editUnitBtn.onclick = (e) => {
+    e.currentTarget.blur();
+    const raw = prompt(`Set 1 Unit definition / Base 1x Bet (${cfg().currency}):`, String(cfg().unit));
+    if(raw === null) return;
+    const val = Number(String(raw).replace(/,/g, '').trim());
+    if(!Number.isFinite(val) || val <= 0){
+      alert('Enter a valid positive amount for 1 Unit.');
+      return;
+    }
+    cfg().unit = val;
+    draft.stake = val;
+    draft.manualBetOverride = false;
+    draft.lastMsg = `🎯 1 Unit defined as ${fmt(val)}.`;
+    save(); render();
+  };
   document.getElementById('tablePresetSel').onchange = (e) => {
     cfg().tablePreset = e.target.value;
     draft.manualBetOverride = false;
@@ -3921,13 +3960,16 @@ function renderHistory(){
 function renderSettings(){
   const el = document.getElementById('tab-settings');
   const c = cfg();
+  const curShoe = active();
+  const curShoePnl = curShoe ? curShoe.rounds.reduce((a, r) => a + (+r.net || 0), 0) : 0;
+  const curLiveBr = curShoe ? Math.round((curShoe.bankrollStart + curShoePnl) * 100) / 100 : c.bankroll;
   el.innerHTML = `
     <div class="card" style="max-width:740px;margin:14px auto">
       <h2>⚙️ Bankroll, Unit, Playtech Rules &amp; Wonging Settings</h2>
       <div class="grid g3">
         <label class="field"><span>Currency</span><input id="setCurr" value="${c.currency}"></label>
-        <label class="field"><span>Starting Bankroll</span><input type="number" id="setBr" value="${c.bankroll}"></label>
-        <label class="field"><span>Base 1x Betting Unit</span><input type="number" id="setUnit" value="${c.unit}"></label>
+        <label class="field"><span>Current Bankroll (${c.currency})</span><input type="number" id="setBr" value="${curLiveBr}" min="0" step="any"></label>
+        <label class="field"><span>1 Unit Definition (Base 1x Bet)</span><input type="number" id="setUnit" value="${c.unit}" min="0.01" step="any"></label>
         <label class="field"><span>Playtech Cut Card (%)</span><input type="number" id="setCut" value="${c.cutPct}" min="30" max="85"></label>
         <label class="field"><span>Units at TC +1.5 to +2.0</span><input type="number" id="setR15" value="${c.ramp15}" min="1" max="10"></label>
         <label class="field"><span>Units at TC +2.0 to +3.0</span><input type="number" id="setR20" value="${c.ramp20}" min="1" max="15"></label>
@@ -4046,8 +4088,14 @@ function renderSettings(){
   };
   document.getElementById('saveSetBtn').onclick = () => {
     c.currency = document.getElementById('setCurr').value.trim() || '₱';
-    c.bankroll = +document.getElementById('setBr').value || 1000;
-    c.unit = +document.getElementById('setUnit').value || 50;
+    const rawBr = Number(document.getElementById('setBr').value);
+    const nextBr = (Number.isFinite(rawBr) && rawBr >= 0) ? rawBr : c.bankroll;
+    c.bankroll = nextBr;
+    if(curShoe && Math.abs(nextBr - curLiveBr) > 1e-6){
+      curShoe.bankrollStart = nextBr - curShoePnl;
+    }
+    const rawUnit = Number(document.getElementById('setUnit').value);
+    c.unit = (Number.isFinite(rawUnit) && rawUnit > 0) ? rawUnit : (c.unit || 50);
     c.cutPct = Math.min(85, Math.max(30, +document.getElementById('setCut').value || 50));
     c.ramp15 = +document.getElementById('setR15').value || 1;
     c.ramp20 = +document.getElementById('setR20').value || 2;
