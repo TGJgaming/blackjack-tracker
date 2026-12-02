@@ -4046,6 +4046,7 @@ function renderHistory(){
         <h2 style="margin:0">🧠 Playtech Shoe Intelligence &amp; Learning (${shoesWithData.length} Recorded Shoes · ${totalAllRounds} Rounds)</h2>
         <span class="sp"></span>
         <button class="btn xs primary" id="exportAllCsvBtn" ${totalAllRounds?'':'disabled'}>⬇ Export All Shoes CSV</button>
+        <button class="btn xs danger" id="clearAllHistBtn" ${(S.sessions.length > 1 || totalAllRounds > 0)?'':'disabled'} title="Delete all recorded shoes and rounds while keeping your settings, bankroll, and 1-unit definition">🗑 Clear All History</button>
       </div>
 
       <div class="grid g4" style="margin-top:10px">
@@ -4153,6 +4154,7 @@ function renderHistory(){
           </select>
         ` : ''}
         <button class="btn xs primary" id="exportCsvBtn" ${rounds.length?'':'disabled'}>⬇ Export This Shoe CSV</button>
+        ${viewShoe ? `<button class="btn xs danger" id="clearShoeBtn" ${(sCur && viewShoe.id === sCur.id && rounds.length === 0)?'disabled':''} title="${sCur && viewShoe.id === sCur.id ? 'Clear logged rounds in the current active shoe (keeps settings &amp; live bankroll)' : 'Delete this archived shoe from history'}">${sCur && viewShoe.id === sCur.id ? '🗑 Clear This Shoe' : '🗑 Delete This Shoe'}</button>` : ''}
       </div>
       ${rounds.length === 0 ? `<p class="mut small">No rounds recorded in this shoe yet.</p>` : `
         <div class="tbl-wrap" style="margin-top:10px">
@@ -4234,6 +4236,45 @@ function renderHistory(){
   if(csvBtn && viewShoe) csvBtn.onclick = () => downloadCsv([{shoe: viewShoe, rounds}], `playtech-blackjack-shoe-${(viewShoe.shoeMeta||{}).shoeNum||1}.csv`);
   const allBtn = document.getElementById('exportAllCsvBtn');
   if(allBtn) allBtn.onclick = () => downloadCsv(shoesWithData.map(sh => ({shoe:sh, rounds:sh.rounds})), `playtech-blackjack-all-shoes-${new Date().toISOString().slice(0,10)}.csv`);
+
+  const clearAllBtn = document.getElementById('clearAllHistBtn');
+  if(clearAllBtn) clearAllBtn.onclick = () => {
+    if(!confirm(`Clear ALL shoe & round history (${S.sessions.length} shoes, ${totalAllRounds} rounds)?\n\nYour settings, live bankroll, 1-unit definition, and companion calibration will be kept.`)) return;
+    const curPnl = sCur ? (sCur.rounds || []).reduce((x, r) => x + (+r.net || 0), 0) : 0;
+    const liveBr = sCur ? Math.round((sCur.bankrollStart + curPnl) * 100) / 100 : cfg().bankroll;
+    cfg().bankroll = liveBr;
+    S.sessions = [];
+    S.activeId = null;
+    try{ localStorage.removeItem(DRAFT_KEY); }catch(_){}
+    if(typeof TrackerIDB !== 'undefined') TrackerIDB.del(DRAFT_KEY);
+    startNewSession();
+    draft.lastMsg = '🗑 Cleared all shoe & round history (settings & bankroll preserved).';
+    save(); render();
+  };
+
+  const clearShoeBtn = document.getElementById('clearShoeBtn');
+  if(clearShoeBtn && viewShoe) clearShoeBtn.onclick = () => {
+    const isActiveShoe = !!(sCur && viewShoe.id === sCur.id);
+    const shNum = (viewShoe.shoeMeta && viewShoe.shoeMeta.shoeNum) || 1;
+    if(isActiveShoe){
+      if(!confirm(`Clear all ${rounds.length} logged rounds in current Shoe #${shNum} and reset to a fresh 416-card shoe?\n\nYour live bankroll and settings will be kept.`)) return;
+      const shPnl = (viewShoe.rounds || []).reduce((x, r) => x + (+r.net || 0), 0);
+      viewShoe.bankrollStart = Math.round((viewShoe.bankrollStart + shPnl) * 100) / 100;
+      viewShoe.start = Date.now();
+      viewShoe.rounds = [];
+      viewShoe.shoeMeta = { priorRounds: 0, shoeNum: shNum };
+      draft = freshDraft();
+      draft.lastMsg = `🗑 Cleared Shoe #${shNum} rounds (fresh 416-card shoe).`;
+      try{ localStorage.removeItem(DRAFT_KEY); }catch(_){}
+      if(typeof TrackerIDB !== 'undefined') TrackerIDB.del(DRAFT_KEY);
+      save(); render();
+    } else {
+      if(!confirm(`Delete archived Shoe #${shNum} (${rounds.length} rounds) from history?`)) return;
+      S.sessions = S.sessions.filter(sh => sh.id !== viewShoe.id);
+      draft.viewShoeId = null;
+      save(); render();
+    }
+  };
 }
 
 /* ============================================================================
