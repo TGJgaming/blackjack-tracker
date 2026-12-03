@@ -3278,7 +3278,8 @@
     const pConf = presentTpls && presentTpls.length ? _matchUiTemplatesJs(shoeImg, presentTpls) : 0.0;
     const aConf = absentTpls && absentTpls.length ? _matchUiTemplatesJs(shoeImg, absentTpls) : 0.0;
     let state = "OCCLUDED";
-    if (aConf >= 0.86 && aConf >= pConf + 0.16 && feltFrac >= 0.38 && botDarkFrac <= 0.22) state = "ABSENT";
+    if (aConf >= 0.68 && aConf >= pConf + 0.16 && feltFrac >= 0.38 && botDarkFrac <= 0.22 && botFeltFrac >= 0.65) state = "ABSENT";
+    else if (aConf >= 0.86 && aConf >= pConf + 0.16 && feltFrac >= 0.38 && botDarkFrac <= 0.22) state = "ABSENT";
     else if (pConf >= 0.72 && pConf >= aConf + 0.08 && darkFrac >= 0.22) state = "PRESENT";
     else if (darkFrac <= 0.22 && feltFrac >= 0.48) state = "ABSENT";
     else if (darkFrac >= 0.28 && feltFrac <= 0.62) state = "PRESENT";

@@ -163,7 +163,9 @@ def detect_shoe_state(
     p_conf = _match_ui_templates(shoe_img, p_tpls) if p_tpls else 0.0
     a_conf = _match_ui_templates(shoe_img, a_tpls) if a_tpls else 0.0
 
-    if a_conf >= 0.86 and a_conf >= p_conf + 0.16 and felt_frac >= 0.38 and bot_dark <= 0.22:
+    if a_conf >= 0.68 and a_conf >= p_conf + 0.16 and felt_frac >= 0.38 and bot_dark <= 0.22 and bot_felt >= 0.65:
+        state = "ABSENT"
+    elif a_conf >= 0.86 and a_conf >= p_conf + 0.16 and felt_frac >= 0.38 and bot_dark <= 0.22:
         state = "ABSENT"
     elif p_conf >= 0.72 and p_conf >= a_conf + 0.08 and dark_frac >= 0.22:
         state = "PRESENT"
