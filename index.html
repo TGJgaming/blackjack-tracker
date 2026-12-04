@@ -4918,7 +4918,14 @@ function handleCompanionMessage(msg){
   if(msg.type === 'calib_snapshot'){
     _calib.loading = false;
     _calib.error = '';
-    _calib.status = `Loaded ${msg.width}×${msg.height} (${msg.anchorMode === 'game_viewport' ? 'Auto 16:9 Game Frame' : 'Full Browser Window'})`;
+    const modeLabel = msg.anchorMode === 'game_viewport'
+      ? 'Auto 16:9 Game Frame'
+      : msg.anchorMode === 'full_screen'
+      ? 'Whole Screen (Full Monitor)'
+      : msg.anchorMode === 'toolbar'
+      ? 'Brave Toolbar Only'
+      : 'Full Browser Window';
+    _calib.status = `Loaded ${msg.width}×${msg.height} (${modeLabel})`;
     _calib.anchorMode = msg.anchorMode || 'game_viewport';
     _calib.width = msg.width;
     _calib.height = msg.height;
@@ -5208,6 +5215,7 @@ function renderCalibModal(){
         <button class="btn xs ${_calib.mode==='roi'?'primary':''}" id="calibModeRoiBtn">1. ROI Boxes</button>
         <button class="btn xs ${_calib.mode==='tpl'?'primary':''}" id="calibModeTplBtn">2. Crop Card Templates</button>
         <button class="btn xs" id="calibGrabToolbarBtn" title="Capture Brave top-left toolbar strip to calibrate Reload (⟳) icon">🔄 Grab Reload (⟳)</button>
+        <button class="btn xs" id="calibGrabScreenBtn" title="Capture the entire primary monitor screen (works for any site or split-screen layout)">🖥️ Whole Screen</button>
         <button class="btn xs good" id="calibGrabBtn">${_calib.loading?'Capturing…':'📸 Fresh Snapshot'}</button>
         <button class="btn xs danger" id="calibCloseBtn">✕ Close</button>
       </div>
@@ -5220,13 +5228,14 @@ function renderCalibModal(){
           <div class="calib-canvas-wrap">
             ${_calib.img
               ? '<canvas id="calibCanvas"></canvas>'
-              : '<div class="small mut" style="padding:48px;text-align:center">Waiting for snapshot from Newport/Playtech window…</div>'}
+              : '<div class="small mut" style="padding:48px;text-align:center">Waiting for snapshot from Playtech window or Whole Screen…</div>'}
           </div>
           <div class="row" style="margin-top:8px">
             <label class="small mut">Anchor Frame:
               <select id="calibAnchorSel" style="width:auto;padding:3px 7px;margin-left:4px">
                 <option value="game_viewport" ${_calib.anchorMode==='game_viewport'?'selected':''}>Auto Playtech 16:9 Frame (Recommended)</option>
                 <option value="window" ${_calib.anchorMode==='window'?'selected':''}>Full Browser Window</option>
+                <option value="full_screen" ${_calib.anchorMode==='full_screen'?'selected':''}>Whole Screen (Full Monitor)</option>
                 <option value="toolbar" ${_calib.anchorMode==='toolbar'?'selected':''}>Brave Toolbar Only (Reload ⟳)</option>
               </select>
             </label>
@@ -5303,6 +5312,11 @@ function renderCalibModal(){
     _calib.tplBank = 'ui';
     _calib.cropBox = null;
     grabCalibSnapshot('toolbar');
+  };
+  const grabScreenBtn = document.getElementById('calibGrabScreenBtn');
+  if(grabScreenBtn) grabScreenBtn.onclick = () => {
+    _calib.cropBox = null;
+    grabCalibSnapshot('full_screen');
   };
   document.getElementById('calibModeRoiBtn').onclick = () => {
     _calib.mode = 'roi';

@@ -92,6 +92,25 @@ def get_primary_work_area() -> tuple[int, int]:
     return 1920, 1080
 
 
+def get_primary_screen_rect() -> WindowRect:
+    """Return full primary monitor bounds as a synthetic WindowRect (hwnd=0) for Whole Screen capture."""
+    set_dpi_aware()
+    try:
+        with mss.mss() as sct:
+            mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+            return WindowRect(
+                hwnd=0,
+                title="Whole Screen (Primary Monitor)",
+                left=int(mon["left"]),
+                top=int(mon["top"]),
+                width=max(100, int(mon["width"])),
+                height=max(100, int(mon["height"])),
+            )
+    except Exception:
+        w, h = get_primary_work_area()
+        return WindowRect(hwnd=0, title="Whole Screen (Primary Monitor)", left=0, top=0, width=w, height=h)
+
+
 def resolve_roi(anchor: WindowRect, norm_roi: tuple[float, float, float, float]) -> dict[str, int]:
     """Convert normalized [rx, ry, rw, rh] coordinates inside anchor rect to integer MSS screen bounds."""
     rx, ry, rw, rh = norm_roi
@@ -346,8 +365,13 @@ def _match_window_title(
     low = title.lower()
     if (
         ("advantage" in low and "wonging" in low)
+        or "wonging" in low
         or "blackjack tracker" in low
+        or "blackjack-tracker" in low
         or "baccarat tracker" in low
+        or "tgjgaming" in low
+        or "localhost:" in low
+        or "127.0.0.1" in low
         or "companion preview" in low
         or "roi calibrator" in low
         or "devtools" in low
@@ -389,6 +413,8 @@ def find_target_window(title_substrings: list[str], prefer_left: bool = True) ->
 
     user32 = ctypes.windll.user32
     work_w, _ = get_primary_work_area()
+    left_cutoff = int(work_w * 0.45)
+    wide_cutoff = int(work_w * 0.65)
     candidates: list[tuple[int, WindowRect]] = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -406,6 +432,9 @@ def find_target_window(title_substrings: list[str], prefer_left: bool = True) ->
             return True
         rect = _read_window_client_rect(user32, hwnd, title)
         if rect is not None:
+            # Never let a generic Tier-2 browser fallback grab a narrow right-half window in split-screen mode
+            if prefer_left and matched_rank >= 2000 and rect.width < wide_cutoff and rect.left >= left_cutoff:
+                return True
             candidates.append((matched_rank, rect))
         return True
 
@@ -413,11 +442,10 @@ def find_target_window(title_substrings: list[str], prefer_left: bool = True) ->
     if not candidates:
         return None
     if prefer_left:
-        left_cutoff = int(work_w * 0.45)
         candidates.sort(
             key=lambda item: (
+                0 if (item[1].left < left_cutoff or item[1].width >= wide_cutoff) else 1,
                 item[0],
-                0 if (item[1].left < left_cutoff or item[1].width >= int(work_w * 0.65)) else 1,
                 item[1].left,
                 -(item[1].width * item[1].height),
             )
@@ -834,3 +862,16 @@ class WindowCapturer:
     def grab_window(self, win: WindowRect) -> np.ndarray:
         """Capture the full target window client area."""
         return self.grab_rect({"left": win.left, "top": win.top, "width": win.width, "height": win.height})
+
+    def grab_primary_screen(self) -> tuple[WindowRect, np.ndarray]:
+        """Capture the entire primary monitor screen and return (WindowRect, BGR ndarray)."""
+        mon = self._sct.monitors[1] if len(self._sct.monitors) > 1 else self._sct.monitors[0]
+        rect = WindowRect(
+            hwnd=0,
+            title="Whole Screen (Primary Monitor)",
+            left=int(mon["left"]),
+            top=int(mon["top"]),
+            width=max(100, int(mon["width"])),
+            height=max(100, int(mon["height"])),
+        )
+        return rect, self.grab_window(rect)

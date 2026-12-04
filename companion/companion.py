@@ -38,6 +38,7 @@ from win_anchor import (
     disable_high_res_timer,
     enable_high_res_timer,
     find_target_window,
+    get_primary_screen_rect,
     get_primary_work_area,
     get_user_idle_ms,
     match_reload_button_in_toolbar,
@@ -509,21 +510,26 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
 
         if mtype == "calib_grab":
             req_mode = msg.get("anchorMode")
-            if req_mode in ("game_viewport", "ipad_split_left", "window", "toolbar"):
+            if req_mode in ("game_viewport", "ipad_split_left", "window", "full_screen", "toolbar"):
                 calib_anchor_mode = req_mode
             else:
                 calib_anchor_mode = cfg.anchor_mode
 
-            win = find_target_window(cfg.window_titles, prefer_left=cfg.keepalive.prefer_left_window)
-            if win is None:
-                return {"type": "calib_error", "error": "Casino window not found. Keep Playtech Blackjack open in Brave/Chrome/Edge (not minimized)."}
-            win_cache = win
-            win_bgr = capturer.grab_window(win)
-            vp_local = (
-                detect_split_view_left_pane(win_bgr)
-                if calib_anchor_mode == "ipad_split_left"
-                else detect_game_viewport_local(win_bgr)
-            )
+            if calib_anchor_mode == "full_screen":
+                win, win_bgr = capturer.grab_primary_screen()
+                win_cache = win
+                vp_local = (0, 0, win.width, win.height)
+            else:
+                win = find_target_window(cfg.window_titles, prefer_left=cfg.keepalive.prefer_left_window)
+                if win is None:
+                    return {"type": "calib_error", "error": "Casino window not found. Keep Playtech Blackjack open in Brave/Chrome/Edge (not minimized), or use Whole Screen capture."}
+                win_cache = win
+                win_bgr = capturer.grab_window(win)
+                vp_local = (
+                    detect_split_view_left_pane(win_bgr)
+                    if calib_anchor_mode == "ipad_split_left"
+                    else detect_game_viewport_local(win_bgr)
+                )
             calib_vp_local = vp_local
             calib_full_size = (win.width, win.height)
 
@@ -560,7 +566,7 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
                 if k in cfg.rois:
                     cfg.rois[k] = normalize_roi(v)
             req_mode = msg.get("anchorMode")
-            if req_mode in ("game_viewport", "ipad_split_left", "window"):
+            if req_mode in ("game_viewport", "ipad_split_left", "window", "full_screen"):
                 cfg.anchor_mode = req_mode
             detector.reset_shoe_baseline()
             save_config(cfg)
@@ -758,10 +764,13 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
 
             window_title_missing_in_grace = False
             if win_cache is None or (now - last_win_scan) >= 1.5:
-                new_win = find_target_window(
-                    cfg.window_titles,
-                    prefer_left=cfg.keepalive.prefer_left_window,
-                )
+                if cfg.anchor_mode == "full_screen":
+                    new_win = get_primary_screen_rect()
+                else:
+                    new_win = find_target_window(
+                        cfg.window_titles,
+                        prefer_left=cfg.keepalive.prefer_left_window,
+                    )
                 if keepalive.in_grace_period(now) and new_win is None and win_cache is not None:
                     # Brave briefly changes tab title while reloading; keep anchor frozen during grace
                     window_title_missing_in_grace = True
@@ -1101,13 +1110,20 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
                                 req_method = "click_reload"
 
                         if not ok and req_method not in ("ext_reload", "ext_then_os"):
-                            if win_cache is None:
+                            target_hwnd = win_cache.hwnd if win_cache is not None else 0
+                            if target_hwnd <= 0:
+                                fallback_win = find_target_window(
+                                    cfg.window_titles,
+                                    prefer_left=cfg.keepalive.prefer_left_window,
+                                )
+                                target_hwnd = fallback_win.hwnd if fallback_win is not None else 0
+                            if target_hwnd <= 0:
                                 print("[Keepalive] Refresh skipped: game window handle not found.")
                                 used_method = "window_not_found"
                             else:
                                 ok, used_method = await asyncio.to_thread(
                                     trigger_browser_refresh,
-                                    win_cache.hwnd,
+                                    target_hwnd,
                                     cfg.window_titles,
                                     req_method,
                                     cfg.keepalive.prefer_left_window,
@@ -1123,7 +1139,7 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
                                     print("[Keepalive] Reload button not matched; falling back immediately to sendinput_f5.")
                                     ok, used_method = await asyncio.to_thread(
                                         trigger_browser_refresh,
-                                        win_cache.hwnd,
+                                        target_hwnd,
                                         cfg.window_titles,
                                         "sendinput_f5",
                                         cfg.keepalive.prefer_left_window,
