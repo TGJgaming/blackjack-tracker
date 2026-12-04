@@ -118,8 +118,18 @@ def detect_game_viewport_local(win_bgr: np.ndarray) -> tuple[int, int, int, int]
     sub = gray[:, cx0:cx1]
     row_active = np.mean(sub > 28, axis=1) > 0.14
 
-    # Search below browser top tabs/URL/bookmarks strip (~15% min, or after first dark gap)
+    # Search below browser top tabs/URL/bookmarks strip (~14% default, or right after a dark gap above 14% in popup windows)
     y_min = int(h * 0.14)
+    early_min = int(h * 0.03)
+    gap_run = 0
+    for y in range(early_min, y_min):
+        if not row_active[y]:
+            gap_run += 1
+            if gap_run >= 6:
+                y_min = y - gap_run + 1
+                break
+        else:
+            gap_run = 0
     runs: list[tuple[int, int]] = []
     in_run = False
     start_y = y_min
@@ -164,6 +174,11 @@ def detect_game_viewport_local(win_bgr: np.ndarray) -> tuple[int, int, int, int]
         steps += 1
     y0 = max(y_min, y0 - 2)
 
+    # Fullscreen / chromeless Playtech window: if game reaches the very bottom and y0 hit y_min, check if 0..y_min is active video
+    if y0 <= y_min + 2 and y1 >= h - 4 and y_min > 0:
+        if float(np.mean(row_active[:y_min])) >= 0.85 and (w / max(1, y1 - y0)) > 1.85:
+            y0 = 0
+
     # 2. Detect vertical browser sidebar on left (e.g. Brave sidebar) via dark gap strip above video
     x0 = 0
     if (y0 - y_min) >= 20:
@@ -176,7 +191,20 @@ def detect_game_viewport_local(win_bgr: np.ndarray) -> tuple[int, int, int, int]
             if cand_x0 < int(w * 0.14):
                 x0 = cand_x0
 
-    vw = max(100, w - x0)
+    # 3. Trim dark left/right horizontal pillarboxes (e.g. centered 16:9 Playtech iframe on Nustar or wide windows)
+    x1 = w
+    band_v = gray[y0:y1, x0:w]
+    if band_v.size > 0:
+        col_active = np.mean(band_v > 28, axis=0) > 0.08
+        active_xs = np.where(col_active)[0]
+        if len(active_xs) >= max(100, int(w * 0.45)):
+            cand_left = x0 + int(active_xs[0])
+            cand_right = x0 + int(active_xs[-1]) + 1
+            if (cand_right - cand_left) >= max(100, int(w * 0.45)):
+                x0 = cand_left
+                x1 = cand_right
+
+    vw = max(100, x1 - x0)
     vh = max(100, y1 - y0)
     return (x0, y0, vw, vh)
 
@@ -272,19 +300,69 @@ class ViewportSmoother:
         return abs_anchor, (vx, vy, vw, vh)
 
 
-def _match_window_title(title: str, title_substrings: list[str]) -> int | None:
-    """Return index of first matching configured title substring, excluding tracker/helper UIs."""
+BUILTIN_CASINO_TITLE_KEYWORDS: tuple[str, ...] = (
+    "all bets blackjack",
+    "unlimited blackjack",
+    "live games",
+    "live casino",
+    "playtech",
+    "blackjack",
+    "soho",
+    "nustar",
+    "epicworld",
+    "newport",
+    "okada",
+    "solaire",
+    "arenaplus",
+    "bingoplus",
+    "casinoplus",
+    "bet88",
+    "casino",
+)
+
+BROWSER_WINDOW_MARKERS: tuple[str, ...] = (
+    "- brave",
+    "- google chrome",
+    "- microsoft edge",
+    "- mozilla firefox",
+    "- opera",
+    "- vivaldi",
+    "- arc",
+    "chromium",
+)
+
+
+def _match_window_title(
+    title: str,
+    title_substrings: list[str],
+    allow_browser_fallback: bool = True,
+) -> int | None:
+    """Return match priority rank for a window title, excluding tracker/helper UIs.
+
+    Tier 0 (0..N-1): explicit configured `window_titles` substring match.
+    Tier 1 (1000+i): built-in Playtech / casino site keyword match (Nustar, Live Casino, etc.).
+    Tier 2 (2000): site-agnostic browser window fallback so any Playtech host works out-of-the-box.
+    """
     low = title.lower()
     if (
         ("advantage" in low and "wonging" in low)
+        or "blackjack tracker" in low
+        or "baccarat tracker" in low
         or "companion preview" in low
         or "roi calibrator" in low
+        or "devtools" in low
+        or "developer tools" in low
     ):
         return None
     for idx, sub in enumerate(title_substrings):
         needle = sub.strip().lower()
         if needle and needle in low:
             return idx
+    for idx, kw in enumerate(BUILTIN_CASINO_TITLE_KEYWORDS):
+        if kw in low:
+            return 1000 + idx
+    if allow_browser_fallback and any(marker in low for marker in BROWSER_WINDOW_MARKERS):
+        return 2000
     return None
 
 

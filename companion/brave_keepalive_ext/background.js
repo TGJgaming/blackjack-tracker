@@ -133,18 +133,44 @@ function connectAll() {
   }
 }
 
+const BUILTIN_CASINO_KEYWORDS = [
+  "all bets blackjack",
+  "unlimited blackjack",
+  "live games",
+  "live casino",
+  "playtech",
+  "blackjack",
+  "soho",
+  "nustar",
+  "epicworld",
+  "newport",
+  "okada",
+  "solaire",
+  "arenaplus",
+  "bingoplus",
+  "casinoplus",
+  "bet88",
+  "casino",
+];
+
 async function selectTargetTab(msg) {
-  const subs = Array.isArray(msg.titleSubstrings)
-    ? msg.titleSubstrings.map((s) => String(s || "").toLowerCase()).filter(Boolean)
-    : ["live games", "all bets blackjack", "epicworld", "playtech"];
+  const customSubs = Array.isArray(msg.titleSubstrings)
+    ? msg.titleSubstrings.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean)
+    : [];
+  const subs = [...customSubs];
+  for (const kw of BUILTIN_CASINO_KEYWORDS) {
+    if (!subs.includes(kw)) subs.push(kw);
+  }
   const excludes = Array.isArray(msg.excludeTitles)
     ? msg.excludeTitles.map((s) => String(s || "").toLowerCase()).filter(Boolean)
-    : ["advantage & wonging tracker", "baccarat tracker", "playwright", "companion calibrator"];
+    : ["advantage & wonging tracker", "blackjack-tracker", "blackjack tracker", "baccarat tracker", "playwright", "companion calibrator"];
   const preferLeft = msg.preferLeft !== false;
+  const allowActiveFallback = msg.allowActiveFallback !== false;
 
   const tabs = await chrome.tabs.query({});
   const winLeftCache = new Map();
   const candidates = [];
+  const fallbackCandidates = [];
 
   for (const tab of tabs) {
     const url = String(tab.url || "");
@@ -153,15 +179,7 @@ async function selectTargetTab(msg) {
     const urlL = url.toLowerCase();
     const hay = `${titleL} ${urlL}`;
     if (excludes.some((ex) => hay.includes(ex))) continue;
-
-    let matchRank = -1;
-    for (let i = 0; i < subs.length; i++) {
-      if (hay.includes(subs[i])) {
-        matchRank = i;
-        break;
-      }
-    }
-    if (matchRank < 0) continue;
+    const isLocalUrl = /^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(url);
 
     let winLeft = 0;
     if (typeof tab.windowId === "number") {
@@ -176,24 +194,41 @@ async function selectTargetTab(msg) {
       winLeft = winLeftCache.get(tab.windowId);
     }
 
-    candidates.push({
-      tab,
-      matchRank,
-      activeOrder: tab.active ? 0 : 1,
-      winLeft,
-    });
+    let matchRank = -1;
+    for (let i = 0; i < subs.length; i++) {
+      if (hay.includes(subs[i])) {
+        matchRank = i;
+        break;
+      }
+    }
+    if (matchRank >= 0) {
+      candidates.push({
+        tab,
+        matchRank,
+        activeOrder: tab.active ? 0 : 1,
+        winLeft,
+      });
+    } else if (allowActiveFallback && !isLocalUrl && tab.active) {
+      fallbackCandidates.push({
+        tab,
+        matchRank: 9999,
+        activeOrder: 0,
+        winLeft,
+      });
+    }
   }
 
-  if (!candidates.length) return null;
+  const pool = candidates.length ? candidates : fallbackCandidates;
+  if (!pool.length) return null;
 
-  candidates.sort((a, b) => {
+  pool.sort((a, b) => {
     if (a.matchRank !== b.matchRank) return a.matchRank - b.matchRank;
     if (preferLeft && a.winLeft !== b.winLeft) return a.winLeft - b.winLeft;
     if (a.activeOrder !== b.activeOrder) return a.activeOrder - b.activeOrder;
     return (a.tab.index || 0) - (b.tab.index || 0);
   });
 
-  return candidates[0].tab;
+  return pool[0].tab;
 }
 
 async function handleReloadCommand(ep, msg) {
