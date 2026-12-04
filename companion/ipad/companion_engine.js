@@ -96,7 +96,11 @@
     }
     const anchorMode = base.anchor_mode || "ipad_split_left";
     return {
-      window_titles: base.window_titles || ["Live Games", "All Bets Blackjack", "epicworld", "Playtech"],
+      window_titles: base.window_titles || [
+        "All Bets Blackjack", "Unlimited Blackjack", "Live Games", "Live Casino",
+        "Playtech", "Blackjack", "Soho", "Nustar", "epicworld", "Newport",
+        "Okada", "Solaire", "ArenaPlus", "BingoPlus", "CasinoPlus", "Bet88", "Casino",
+      ],
       anchor_mode: anchorMode,
       frame_rotation: normalizeRotationDeg(base.frame_rotation || 0),
       fps: Number(base.fps || 15.0),
@@ -1102,7 +1106,20 @@
       if (cnt / bandW > 0.14) rowActive[y] = 1;
     }
 
-    const yMin = Math.floor(h * 0.14);
+    let yMin = Math.floor(h * 0.14);
+    const earlyMin = Math.floor(h * 0.03);
+    let gapRun = 0;
+    for (let y = earlyMin; y < yMin; y++) {
+      if (!rowActive[y]) {
+        gapRun++;
+        if (gapRun >= 6) {
+          yMin = y - gapRun + 1;
+          break;
+        }
+      } else {
+        gapRun = 0;
+      }
+    }
     const runs = [];
     let inRun = false;
     let startY = yMin;
@@ -1165,6 +1182,14 @@
     }
     y0 = Math.max(yMin, y0 - 2);
 
+    if (y0 <= yMin + 2 && y1 >= h - 4 && yMin > 0) {
+      let topActive = 0;
+      for (let y = 0; y < yMin; y++) if (rowActive[y]) topActive++;
+      if (topActive / yMin >= 0.85 && w / Math.max(1, y1 - y0) > 1.85) {
+        y0 = 0;
+      }
+    }
+
     let x0 = 0;
     if (y0 - yMin >= 20) {
       const gapTop = Math.max(yMin, y0 - 45);
@@ -1183,7 +1208,26 @@
       }
     }
 
-    return [x0, y0, Math.max(100, w - x0), Math.max(100, y1 - y0)];
+    let x1 = w;
+    const spanH = Math.max(1, y1 - y0);
+    const minActiveW = Math.max(100, Math.floor(w * 0.45));
+    let firstCol = -1, lastCol = -1;
+    for (let x = x0; x < w; x++) {
+      let colCnt = 0;
+      for (let y = y0; y < y1; y++) {
+        if (gray.data[y * w + x] > 28) colCnt++;
+      }
+      if (colCnt / spanH > 0.08) {
+        if (firstCol < 0) firstCol = x;
+        lastCol = x;
+      }
+    }
+    if (firstCol >= 0 && lastCol - firstCol + 1 >= minActiveW) {
+      x0 = firstCol;
+      x1 = lastCol + 1;
+    }
+
+    return [x0, y0, Math.max(100, x1 - x0), Math.max(100, y1 - y0)];
   }
 
   function detectSplitViewLeftPane(winBgr, defaultSplitRatio = 0.65) {
@@ -6711,7 +6755,7 @@
       }
       const payload = {
         action: "reloadLeftSafari",
-        allowActiveFallback: opts.allowActiveFallback === true,
+        allowActiveFallback: opts.allowActiveFallback !== false,
         testImmediate: !!opts.testImmediate,
       };
       if (Array.isArray(opts.keywords) && opts.keywords.length) {

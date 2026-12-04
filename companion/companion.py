@@ -515,7 +515,7 @@ async def run_companion(cfg: CompanionConfig, preview: bool = False) -> None:
 
             win = find_target_window(cfg.window_titles, prefer_left=cfg.keepalive.prefer_left_window)
             if win is None:
-                return {"type": "calib_error", "error": "Casino window not found. Keep Newport/Playtech open (not minimized)."}
+                return {"type": "calib_error", "error": "Casino window not found. Keep Playtech Blackjack open in Brave/Chrome/Edge (not minimized)."}
             win_cache = win
             win_bgr = capturer.grab_window(win)
             vp_local = (

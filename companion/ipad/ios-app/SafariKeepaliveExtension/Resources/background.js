@@ -11,13 +11,22 @@
 const extApi = typeof browser !== "undefined" ? browser : chrome;
 const WS_URL = "ws://127.0.0.1:8765";
 const DEFAULT_KEYWORDS = [
-  "live games",
   "all bets blackjack",
   "unlimited blackjack",
-  "epicworld",
+  "live games",
+  "live casino",
   "playtech",
-  "newport",
   "blackjack",
+  "soho",
+  "nustar",
+  "epicworld",
+  "newport",
+  "okada",
+  "solaire",
+  "arenaplus",
+  "bingoplus",
+  "casinoplus",
+  "bet88",
   "casino"
 ];
 
@@ -152,7 +161,7 @@ async function handleReloadCommand(msg) {
       return;
     }
 
-    const allowFallback = Boolean(msg && msg.allowActiveFallback === true);
+    const allowFallback = !msg || msg.allowActiveFallback !== false;
     const targetTab = info.matchedTab || (allowFallback ? info.fallbackTab : null);
     if (!targetTab || typeof targetTab.id !== "number") {
       sendJson({

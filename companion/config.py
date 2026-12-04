@@ -98,9 +98,30 @@ class ShoeDetectConfig:
     cooldown_sec: float = 30.0
 
 
+DEFAULT_WINDOW_TITLES: tuple[str, ...] = (
+    "All Bets Blackjack",
+    "Unlimited Blackjack",
+    "Live Games",
+    "Live Casino",
+    "Playtech",
+    "Blackjack",
+    "Soho",
+    "Nustar",
+    "epicworld",
+    "Newport",
+    "Okada",
+    "Solaire",
+    "ArenaPlus",
+    "BingoPlus",
+    "CasinoPlus",
+    "Bet88",
+    "Casino",
+)
+
+
 @dataclass
 class CompanionConfig:
-    window_titles: list[str] = field(default_factory=lambda: ["Live Games", "All Bets Blackjack", "epicworld", "Playtech"])
+    window_titles: list[str] = field(default_factory=lambda: list(DEFAULT_WINDOW_TITLES))
     anchor_mode: str = "game_viewport"  # "game_viewport" | "window"
     ws_host: str = "127.0.0.1"
     ws_port: int = 8765
